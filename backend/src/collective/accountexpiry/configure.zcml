@@ -15,7 +15,6 @@
 
   <include file="dependencies.zcml" />
   <include file="profiles.zcml" />
-  <include file="permissions.zcml" />
 
   <!-- The daily job. The view checks that it's called from the server
        itself or by a Manager. -->
@@ -25,6 +24,33 @@
       class=".notify.NotifyExpiredUsers"
       permission="zope2.Public"
       layer=".interfaces.IBrowserLayer"
+      />
+
+  <!-- The safety net for ways of signing in that the plugin can't read:
+       see enforce.py. -->
+  <subscriber
+      for="ZPublisher.interfaces.IPubAfterTraversal"
+      handler=".enforce.refuse_expired_user"
+      />
+
+  <!-- Classic UI: the expiry date isn't on people's own personal
+       information form, and admins get a field that reads and writes a
+       real date. See forms.py. -->
+  <adapter
+      factory=".forms.ExpiryDateOnUserForms"
+      provides="plone.z3cform.fieldsets.interfaces.IFormExtender"
+      for="*
+           .interfaces.IBrowserLayer
+           plone.z3cform.fieldsets.interfaces.IExtensibleForm"
+      name="collective.accountexpiry.expiry_date"
+      />
+  <adapter
+      factory=".forms.ExpiryDateFormAdapter"
+      for="plone.base.interfaces.siteroot.IPloneSiteRoot"
+      />
+  <adapter
+      factory=".forms.ExpiryDateFormAdapter"
+      for="plone.base.interfaces.INavigationRoot"
       />
 
   <!-- @userschema without the expiry date for people who can't manage

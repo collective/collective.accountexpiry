@@ -1,0 +1,1 @@
+The daily job can prove itself with a token (`ACCOUNT_EXPIRY_NOTIFY_TOKEN` in the environment, sent in the `X-Account-Expiry-Token` header), for servers where it can't call the site as `localhost`. @rileydog

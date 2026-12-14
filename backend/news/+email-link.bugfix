@@ -1,0 +1,1 @@
+The emails to the admins no longer link to `http://localhost:8080/...` when the daily job calls the site that way, and link to Classic UI's Users control panel on sites without Volto. @rileydog

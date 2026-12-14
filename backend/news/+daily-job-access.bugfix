@@ -1,0 +1,1 @@
+`@@notify-expired-users` no longer takes a request passed on by a proxy that adds no `X-Forwarded-For` header for one from the server itself: the request must also be for `localhost`, with no virtual hosting. @rileydog

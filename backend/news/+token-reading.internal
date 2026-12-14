@@ -1,0 +1,1 @@
+Read the user from a Volto token without plone.restapi's private `_decode_token`, log refused tokens and cookies at debug level only, move the plugin's storage fix to an upgrade step (1001), and drop the empty `permissions.zcml`. @rileydog

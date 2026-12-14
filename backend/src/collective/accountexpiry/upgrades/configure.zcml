@@ -3,19 +3,16 @@
     xmlns:genericsetup="http://namespaces.zope.org/genericsetup"
     >
 
-  <!-- Example upgrade step
   <genericsetup:upgradeSteps
       profile="collective.accountexpiry:default"
       source="1000"
       destination="1001"
       >
-    <genericsetup:upgradeDepends
-        title="Update registry value"
-        import_steps="plone.app.registry"
+    <genericsetup:upgradeStep
+        title="Add the record of warnings sent"
+        description="For plugins made before the warning emails."
+        handler=".add_warned_storage"
         />
   </genericsetup:upgradeSteps>
-  -->
-
-  <!-- -*- extra stuff goes here -*- -->
 
 </configure>

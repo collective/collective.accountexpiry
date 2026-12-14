@@ -53,7 +53,16 @@ It works with Plone 6.0, 6.1 and 6.2, and Volto 18, and comes in two parts that 
 
 The emails are sent by the `@@notify-expired-users` view.
 Something on your server must call it once a day, such as a cron job or a systemd timer.
-It only runs for a request from the server itself (to `localhost`, with no `X-Forwarded-For` or `X-Real-IP` header), or for a Manager.
+It only runs for a Manager, or for a request from the server itself: one made to `localhost`, with no virtual hosting, and none of the headers a proxy adds (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `Forwarded`, `Via`).
+
+If your job can't call the site that way, for example from another container, give it a token instead.
+Set `ACCOUNT_EXPIRY_NOTIFY_TOKEN` in the backend's environment to a long random string, and have the job send it in the `X-Account-Expiry-Token` header:
+
+```shell
+curl --fail --silent --show-error --max-time 60 -H "X-Account-Expiry-Token: $ACCOUNT_EXPIRY_NOTIFY_TOKEN" http://backend:8080/Plone/@@notify-expired-users
+```
+
+Once a token is set, every call that isn't from a Manager needs it, even one from the server itself.
 
 With cron, changing `Plone` to your site's id:
 
@@ -97,6 +106,8 @@ sudo systemctl enable --now account-expiry.timer
 - Each email is sent once per expiry date, so running it more often does no harm.
 - To send any that are due straight away, a Manager can open `https://your.site/++api++/@@notify-expired-users`.
 - The emails come from the site's email address, with Plone's mail settings, and name the site by its title.
+- They are in the site's language (English, German, Italian, Portuguese (Brazil) or Spanish), and a person's own warnings are in the language of their profile if they chose one.
+- The emails to Managers and Site Administrators link to the Users control panel when the site's public address is known: from **Site Setup → Volto → Frontend domain** with Volto, or from the address the job calls with Classic UI. A job that calls `localhost` on a Classic UI site sends them without the link.
 - Managers and Site Administrators get them only if they have an email address and their own account hasn't expired.
 
 ## Use
@@ -122,6 +133,9 @@ If you give them a new date, the warnings start over for that date.
 - If you set a date less than 14 days away, the first warnings go out on the next daily run.
   For a date of today or tomorrow, the person gets only the last warning.
 - If the person has no email address, only the Managers and Site Administrators are warned.
+  If you give them an address later, their warning goes out on the next daily run.
+- Only a Manager can change a Manager's expiry date, and one Manager must always have no expiry date, so the site can't lock everyone out.
+- With Classic UI, set the date in **Site Setup → Users**, on the user's **Personal Information** tab. It isn't on people's own form.
 - The person can close the banner, and it comes back once on the day before.
 
 ## Settings
@@ -177,6 +191,7 @@ To match your theme, set any of these CSS custom properties:
   The plugin is first in the authentication and properties plugin lists.
   It refuses a change to the date from anyone without the **Plone Site Setup: Users and Groups** permission, and the add-on's `@userschema` leaves the field out for them.
 - **Logging in:** for an expired account, the plugin blanks the password, the Volto token or the classic session cookie before the other plugins check them, so the request is anonymous.
+  If your site has another way of signing in that the plugin can't read, such as single sign-on from a request header, the add-on checks again once Plone knows who the request is from, and refuses it (403) for an expired account.
 - **The banner** reads the logged-in user's own `expiry_date` from `@users/<id>`, and remembers in the browser's local storage that they closed it.
 
 ## Develop

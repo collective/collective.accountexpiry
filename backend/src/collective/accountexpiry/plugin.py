@@ -6,13 +6,16 @@ It plays three parts:
   ``expiry_date`` member property. It comes first among the properties
   plugins, so its value is the one people see. A change to the date from
   someone who can't manage users is refused, so people can't change or clear
-  their own (plone.restapi lets users set any property on themselves).
+  their own (plone.restapi lets users set any property on themselves). Only a
+  Manager can change a Manager's date, and the last Manager without a date
+  can't be given one, so nobody is locked out of the site by it.
 - **Authentication:** it comes first among the authentication plugins. It
   never authenticates anyone itself. When the credentials belong to an expired
   account, it blanks them, so the plugins after it refuse them and the request
   is anonymous. That covers a login and password (Volto's @login, the classic
   login form, HTTP basic auth), a Volto token, and a classic session cookie
-  that the user got before their account expired.
+  that the user got before their account expired. Any other way of signing in
+  is caught after traversal (see enforce.py).
 - **Notifications:** it remembers which expiry dates it has already emailed
   about, and which warnings it has sent before each one, so each is sent
   once.
@@ -27,20 +30,24 @@ from collective.accountexpiry.expiry import FIELD
 from collective.accountexpiry.expiry import is_expired
 from collective.accountexpiry.expiry import normalize
 from collective.accountexpiry.expiry import PLUGIN_ID
+from plone.session import tktauth
 from Products.PlonePAS.interfaces.plugins import IMutablePropertiesPlugin
 from Products.PlonePAS.sheet import MutablePropertySheet
 from Products.PluggableAuthService.interfaces.plugins import IAuthenticationPlugin
 from Products.PluggableAuthService.interfaces.plugins import IPropertiesPlugin
 from Products.PluggableAuthService.plugins.BasePlugin import BasePlugin
-from plone.session import tktauth
+from zExceptions import Forbidden
 from zope.interface import implementer
 
+import base64
+import json
 import logging
 
 
 logger = logging.getLogger(__name__)
 
 MANAGE_USERS = "Plone Site Setup: Users and Groups"
+MANAGE_PORTAL = "Manage portal"
 
 
 @implementer(
@@ -64,6 +71,11 @@ class UserExpiryPlugin(BasePlugin):
     # Expiry dates
 
     @security.private
+    def has_dates(self):
+        """Whether any account has an expiry date at all."""
+        return bool(len(self._expiry))
+
+    @security.private
     def get_expiry(self, user_id):
         return self._expiry.get(user_id, "")
 
@@ -77,15 +89,9 @@ class UserExpiryPlugin(BasePlugin):
             self._expiry[user_id] = value
         elif user_id in self._expiry:
             del self._expiry[user_id]
-        for storage in self._storages()[1:]:
+        for storage in (self._notified, self._warned):
             if user_id in storage:
                 del storage[user_id]
-
-    def _storages(self):
-        # Plugins made by older versions may not have _warned yet.
-        if getattr(self, "_warned", None) is None:
-            self._warned = OOBTree()
-        return (self._expiry, self._notified, self._warned)
 
     @security.private
     def expiries(self):
@@ -105,19 +111,17 @@ class UserExpiryPlugin(BasePlugin):
     def was_warned(self, user_id, kind):
         """Whether this kind of warning went out for the current expiry date."""
         expiry = self.get_expiry(user_id)
-        warned = getattr(self, "_warned", None) or {}
-        sent_for, kinds = warned.get(user_id, ("", ()))
+        sent_for, kinds = self._warned.get(user_id, ("", ()))
         return bool(expiry) and sent_for == expiry and kind in kinds
 
     @security.private
     def mark_warned(self, user_id, kind):
         expiry = self.get_expiry(user_id)
-        warned = self._storages()[2]
-        sent_for, kinds = warned.get(user_id, ("", ()))
+        sent_for, kinds = self._warned.get(user_id, ("", ()))
         if sent_for != expiry:
             kinds = ()
         if kind not in kinds:
-            warned[user_id] = (expiry, (*kinds, kind))
+            self._warned[user_id] = (expiry, (*kinds, kind))
 
     # IPropertiesPlugin
 
@@ -140,14 +144,37 @@ class UserExpiryPlugin(BasePlugin):
         if value == self.get_expiry(user_id):
             return
         portal = self._getPAS().aq_parent
-        if not getSecurityManager().checkPermission(MANAGE_USERS, portal):
+        security_manager = getSecurityManager()
+        if not security_manager.checkPermission(MANAGE_USERS, portal):
             raise Unauthorized("You can't change when an account expires.")
+        if "Manager" in user.getRoles():
+            # As with a Manager's password and email address, which Site
+            # Administrators can't change either.
+            if not security_manager.checkPermission(MANAGE_PORTAL, portal):
+                raise Forbidden("Only a Manager can change when a Manager expires.")
+            if value and not self._another_lasting_manager(user_id):
+                raise Forbidden(
+                    "This is the only Manager with no expiry date. "
+                    "Clear another Manager's date first."
+                )
         self.set_expiry(user_id, value)
         logger.info("Account expiry for %s set to %r", user_id, value or None)
 
+    def _another_lasting_manager(self, user_id):
+        """Whether a Manager other than this one has no expiry date."""
+        pas = self._getPAS()
+        for info in pas.searchUsers():
+            other_id = info.get("id")
+            if not other_id or other_id == user_id or self.get_expiry(other_id):
+                continue
+            other = pas.getUserById(other_id)
+            if other is not None and "Manager" in other.getRoles():
+                return True
+        return False
+
     @security.private
     def deleteUser(self, user_id):
-        for storage in self._storages():
+        for storage in (self._expiry, self._notified, self._warned):
             if user_id in storage:
                 del storage[user_id]
 
@@ -156,7 +183,7 @@ class UserExpiryPlugin(BasePlugin):
     @security.private
     def authenticateCredentials(self, credentials):
         """Never authenticates. Blanks the credentials of an expired account."""
-        if not len(self._expiry):
+        if not self.has_dates():
             return None
         if credentials.get("token"):
             user_ids = self._user_ids_for_token(credentials["token"])
@@ -171,7 +198,12 @@ class UserExpiryPlugin(BasePlugin):
             return None
         for user_id in user_ids:
             if is_expired(self.get_expiry(user_id)):
-                logger.info("Refused %s for %s: the account has expired", key, user_id)
+                # A token or cookie comes with every request the browser
+                # makes, so only a password is worth a line in the log.
+                level = logging.INFO if key == "password" else logging.DEBUG
+                logger.log(
+                    level, "Refused %s for %s: the account has expired", key, user_id
+                )
                 credentials[key] = blank
                 break
         return None
@@ -186,15 +218,24 @@ class UserExpiryPlugin(BasePlugin):
         return [info["id"] for info in found if info.get("id")]
 
     def _user_ids_for_token(self, token):
-        # Not verified: it's only used to refuse a token, never to accept one.
-        jwt_plugin = getattr(self._getPAS(), "jwt_auth", None)
-        if jwt_plugin is None:
-            return []
+        """The user a JWT says it is for.
+
+        Read straight from the token, without checking its signature: it's
+        only used to refuse a token, never to accept one, and this way it
+        doesn't depend on how plone.restapi's own plugin is named or built.
+        """
         try:
-            payload = jwt_plugin._decode_token(token, verify=False)
+            if isinstance(token, bytes):
+                token = token.decode("ascii")
+            payload_part = token.split(".")[1]
+            payload_part += "=" * (-len(payload_part) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(payload_part))
         except Exception:
             return []
-        return [payload["sub"]] if payload and payload.get("sub") else []
+        if not isinstance(payload, dict):
+            return []
+        subject = payload.get("sub")
+        return [subject] if subject and isinstance(subject, str) else []
 
     def _user_ids_for_ticket(self, ticket):
         try:

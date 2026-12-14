@@ -1,5 +1,6 @@
 """Install the expiry plugin and the "Expiry date" field in the user schema."""
 
+from BTrees.OOBTree import OOBTree
 from collective.accountexpiry.expiry import FIELD
 from collective.accountexpiry.expiry import PLUGIN_ID
 from collective.accountexpiry.plugin import UserExpiryPlugin
@@ -48,7 +49,7 @@ def install_plugin(portal=None):
     if PLUGIN_ID not in pas.objectIds():
         pas._setObject(PLUGIN_ID, UserExpiryPlugin(PLUGIN_ID))
         logger.info("Added the %s PAS plugin", PLUGIN_ID)
-    plugin = pas[PLUGIN_ID]
+    plugin = ensure_storages(pas)
     plugins = pas.plugins
     for iface in INTERFACES:
         if PLUGIN_ID not in plugins.listPluginIds(iface):
@@ -57,6 +58,16 @@ def install_plugin(portal=None):
         # plugins that check them.
         while plugins.listPluginIds(iface)[0] != PLUGIN_ID:
             plugins.movePluginsUp(iface, [PLUGIN_ID])
+    return plugin
+
+
+def ensure_storages(pas):
+    """Give a plugin made by an earlier version the storage it lacks."""
+    plugin = pas[PLUGIN_ID]
+    for name in ("_expiry", "_notified", "_warned"):
+        if getattr(plugin, name, None) is None:
+            setattr(plugin, name, OOBTree())
+            logger.info("Added %s to the %s PAS plugin", name, PLUGIN_ID)
     return plugin
 
 

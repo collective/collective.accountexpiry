@@ -12,4 +12,99 @@ msgstr ""
 "Language-Code: es\n"
 "Language-Name: English\n"
 "Preferred-Encodings: utf-8 latin1\n"
-"Domain: DOMAIN\n"
+"Domain: collective.accountexpiry\n"
+
+#. Default: "no email address"
+#: collective/accountexpiry/notify.py
+msgid "mail_no_email"
+msgstr "sin dirección de correo"
+
+#. Default: "To give them longer, change or clear their expiry date in the Users control panel:\n${url}"
+#: collective/accountexpiry/notify.py
+msgid "mail_extend_link"
+msgstr "Para darle más tiempo, cambie o borre su fecha de caducidad en el panel de control de Usuarios:\n${url}"
+
+#. Default: "To give them longer, change or clear their expiry date in the Users control panel."
+#: collective/accountexpiry/notify.py
+msgid "mail_extend"
+msgstr "Para darle más tiempo, cambie o borre su fecha de caducidad en el panel de control de Usuarios."
+
+#. Default: "To let them log in again, change or clear their expiry date in the Users control panel:\n${url}"
+#: collective/accountexpiry/notify.py
+msgid "mail_reopen_link"
+msgstr "Para que pueda volver a entrar, cambie o borre su fecha de caducidad en el panel de control de Usuarios:\n${url}"
+
+#. Default: "To let them log in again, change or clear their expiry date in the Users control panel."
+#: collective/accountexpiry/notify.py
+msgid "mail_reopen"
+msgstr "Para que pueda volver a entrar, cambie o borre su fecha de caducidad en el panel de control de Usuarios."
+
+#. Default: "${fullname}'s account on ${site} has expired"
+#: collective/accountexpiry/notify.py
+msgid "mail_expired_subject"
+msgstr "La cuenta de ${fullname} en ${site} ha caducado"
+
+#. Default: "The account for ${fullname} (${username}, ${email}) on ${site} expired at the end of ${date}. They can no longer log in."
+#: collective/accountexpiry/notify.py
+msgid "mail_expired_body"
+msgstr "La cuenta de ${fullname} (${username}, ${email}) en ${site} caducó al final del día ${date}. Ya no puede iniciar sesión."
+
+#. Default: "Your account on ${site} expires on ${date}"
+#: collective/accountexpiry/notify.py
+msgid "mail_user_warning_subject"
+msgstr "Su cuenta en ${site} caduca el ${date}"
+
+#. Default: "Your account (${username}) on ${site} will expire at the end of ${date}, in ${days} days. After that you won't be able to log in."
+#: collective/accountexpiry/notify.py
+msgid "mail_user_warning_days"
+msgstr "Su cuenta (${username}) en ${site} caducará al final del día ${date}, dentro de ${days} días. Después no podrá iniciar sesión."
+
+#. Default: "Your account (${username}) on ${site} will expire at the end of tomorrow, ${date}. After that you won't be able to log in."
+#: collective/accountexpiry/notify.py
+msgid "mail_user_warning_tomorrow"
+msgstr "Su cuenta (${username}) en ${site} caducará al final del día de mañana, ${date}. Después no podrá iniciar sesión."
+
+#. Default: "Your account (${username}) on ${site} will expire at the end of today, ${date}. After that you won't be able to log in."
+#: collective/accountexpiry/notify.py
+msgid "mail_user_warning_today"
+msgstr "Su cuenta (${username}) en ${site} caducará al final del día de hoy, ${date}. Después no podrá iniciar sesión."
+
+#. Default: "Hello ${fullname},"
+#: collective/accountexpiry/notify.py
+msgid "mail_hello"
+msgstr "Hola, ${fullname}:"
+
+#. Default: "If you need it for longer, reply to this email and the site administrators can extend it."
+#: collective/accountexpiry/notify.py
+msgid "mail_user_warning_ask"
+msgstr "Si la necesita durante más tiempo, responda a este correo y los administradores del sitio podrán ampliarla."
+
+#. Default: "${fullname}'s account on ${site} expires on ${date}"
+#: collective/accountexpiry/notify.py
+msgid "mail_admin_warning_subject"
+msgstr "La cuenta de ${fullname} en ${site} caduca el ${date}"
+
+#. Default: "The account for ${fullname} (${username}, ${email}) on ${site} will expire at the end of ${date}, in ${days} days."
+#: collective/accountexpiry/notify.py
+msgid "mail_admin_warning_days"
+msgstr "La cuenta de ${fullname} (${username}, ${email}) en ${site} caducará al final del día ${date}, dentro de ${days} días."
+
+#. Default: "The account for ${fullname} (${username}, ${email}) on ${site} will expire at the end of ${date}, tomorrow."
+#: collective/accountexpiry/notify.py
+msgid "mail_admin_warning_tomorrow"
+msgstr "La cuenta de ${fullname} (${username}, ${email}) en ${site} caducará al final del día ${date}, mañana."
+
+#. Default: "The account for ${fullname} (${username}, ${email}) on ${site} will expire at the end of ${date}, today."
+#: collective/accountexpiry/notify.py
+msgid "mail_admin_warning_today"
+msgstr "La cuenta de ${fullname} (${username}, ${email}) en ${site} caducará al final del día ${date}, hoy."
+
+#. Default: "They are being emailed about it too."
+#: collective/accountexpiry/notify.py
+msgid "mail_admin_told"
+msgstr "También se le está avisando por correo."
+
+#. Default: "They have no email address, so they haven't been told."
+#: collective/accountexpiry/notify.py
+msgid "mail_admin_not_told"
+msgstr "No tiene dirección de correo, así que no se le ha avisado."

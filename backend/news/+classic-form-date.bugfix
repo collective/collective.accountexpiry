@@ -1,0 +1,1 @@
+Classic UI: the user form opens again for a user who has an expiry date. The date is kept as text, which the form's date widget could not take, so the form failed with an error. @rileydog

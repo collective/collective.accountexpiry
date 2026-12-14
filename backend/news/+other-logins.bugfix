@@ -1,0 +1,1 @@
+An expired account that signs in some other way than a password, a Volto token or a classic session cookie, such as single sign-on from a request header, is now refused too. @rileydog

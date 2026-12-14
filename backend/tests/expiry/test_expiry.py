@@ -1,7 +1,7 @@
-from datetime import timedelta
 from collective.accountexpiry.expiry import FIELD
 from collective.accountexpiry.expiry import PLUGIN_ID
 from collective.accountexpiry.expiry import site_today
+from datetime import timedelta
 from plone import api
 from plone.app.testing import setRoles
 from plone.app.testing import SITE_OWNER_NAME
@@ -130,7 +130,11 @@ class TestSettingTheDate:
         assert plugin.get_expiry("eliza") == days(30)
         user = boss.get("@users/eliza").json()
         assert user[FIELD] == days(30)
-        listed = {u["id"]: u for u in boss.get("@users").json()}
+        listed = boss.get("@users").json()
+        if isinstance(listed, dict):
+            # plone.restapi 10 lists users in batches, under "items".
+            listed = listed["items"]
+        listed = {u["id"]: u for u in listed}
         assert listed["eliza"][FIELD] == days(30)
         assert listed["editor"][FIELD] in ("", None)
 
@@ -176,6 +180,29 @@ class TestSettingTheDate:
         assert plugin.get_expiry("eliza") == days(3)
         assert api.user.get(userid="eliza").getProperty("fullname") == "Eliza M."
 
+    def test_site_admin_cant_set_a_managers(self, portal, plugin):
+        with session(portal, "siteadmin") as s:
+            response = s.patch("@users/boss", json={FIELD: days(-1)})
+        assert response.status_code == 403
+        transaction.begin()
+        assert plugin.get_expiry("boss") == ""
+        assert login(portal, "boss").status_code == 200
+
+    def test_manager_can_set_a_managers(self, portal, boss, plugin):
+        # The test user is a Manager too, with no date.
+        set_expiry(boss, "boss", days(30))
+        assert plugin.get_expiry("boss") == days(30)
+
+    def test_last_manager_keeps_no_date(self, portal, boss, plugin):
+        setRoles(portal, TEST_USER_ID, ["Member"])
+        transaction.commit()
+        response = boss.patch("@users/boss", json={FIELD: days(30)})
+        assert response.status_code == 403
+        transaction.begin()
+        assert plugin.get_expiry("boss") == ""
+        # Other people can still be given one.
+        set_expiry(boss, "eliza", days(30))
+
 
 class TestLoggingIn:
     def test_no_date(self, portal):
@@ -220,6 +247,59 @@ class TestLoggingIn:
         with session(portal, SITE_OWNER_NAME, SITE_OWNER_PASSWORD) as s:
             assert s.get("@users").status_code == 200
 
+    def test_token_is_read_without_checking_it(self, portal, plugin):
+        token = login(portal, "eliza").json()["token"]
+        assert plugin._user_ids_for_token(token) == ["eliza"]
+        assert plugin._user_ids_for_token(token.encode()) == ["eliza"]
+        for junk in ("", "abc", "a.b.c", "a.e30.c", b"\xff.\xff.\xff"):
+            assert plugin._user_ids_for_token(junk) == []
+
+
+class TestSafetyNet:
+    """For ways of signing in whose credentials the plugin can't read."""
+
+    @pytest.fixture
+    def as_user(self, portal):
+        from AccessControl.SecurityManagement import getSecurityManager
+        from AccessControl.SecurityManagement import newSecurityManager
+        from AccessControl.SecurityManagement import setSecurityManager
+
+        before = getSecurityManager()
+
+        def switch(user):
+            newSecurityManager(None, user)
+
+        yield switch
+        setSecurityManager(before)
+
+    def test_expired_user_is_refused(self, portal, boss, plugin, as_user):
+        from collective.accountexpiry.enforce import refuse_expired_user
+        from zExceptions import Forbidden
+
+        set_expiry(boss, "editor", days(-1))
+        as_user(portal.acl_users.getUserById("eliza"))
+        refuse_expired_user(None)
+        set_expiry(boss, "eliza", days(0))
+        refuse_expired_user(None)
+        set_expiry(boss, "eliza", days(-1))
+        with pytest.raises(Forbidden):
+            refuse_expired_user(None)
+
+    def test_zope_users_are_left_alone(self, portal, boss, plugin, as_user):
+        from collective.accountexpiry.enforce import refuse_expired_user
+
+        plugin.set_expiry(SITE_OWNER_NAME, days(-1))
+        as_user(portal.aq_parent.acl_users.getUser(SITE_OWNER_NAME))
+        refuse_expired_user(None)
+
+    def test_visitors_are_left_alone(self, portal, boss, plugin, as_user):
+        from AccessControl.SpecialUsers import nobody
+        from collective.accountexpiry.enforce import refuse_expired_user
+
+        set_expiry(boss, "eliza", days(-1))
+        as_user(nobody)
+        refuse_expired_user(None)
+
 
 class TestNotifications:
     def run(self, portal):
@@ -251,7 +331,10 @@ class TestNotifications:
         assert subject == "Eliza Member's account on Example Society has expired"
         body = message.get_payload(decode=True).decode()
         assert "eliza@example.org" in body
-        assert "/controlpanel/users" in body
+        assert "on Example Society expired at the end of" in body
+        # The site's public address isn't known here, so there's no link.
+        assert body.rstrip().endswith("in the Users control panel.")
+        assert "http" not in body
         # Not again.
         sent, messages = self.run(portal)
         assert sent == [] and messages == []
@@ -288,6 +371,107 @@ class TestNotifications:
             "@@notify-expired-users", headers={"X-Forwarded-For": "203.0.113.9"}
         )
         assert response.status_code == 200
+
+    @pytest.mark.parametrize(
+        "header",
+        ["X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Forwarded", "Via"],
+    )
+    def test_view_refuses_anything_proxied(self, portal, header):
+        with session(portal) as s:
+            response = s.get("@@notify-expired-users", headers={header: "x"})
+        assert response.status_code == 401
+
+    def test_view_refuses_the_public_address(self, portal):
+        """A proxy that adds no headers still asks for the public site."""
+        with session(portal) as s:
+            response = s.get(
+                "@@notify-expired-users", headers={"Host": "www.example.org"}
+            )
+        assert response.status_code == 401
+
+    def test_view_with_a_token(self, portal, boss, monkeypatch):
+        from collective.accountexpiry.notify import TOKEN_ENV
+        from collective.accountexpiry.notify import TOKEN_HEADER
+
+        monkeypatch.setenv(TOKEN_ENV, "a-long-secret")
+        with session(portal) as s:
+            # From the server itself isn't enough any more.
+            assert s.get("@@notify-expired-users").status_code == 401
+            wrong = {TOKEN_HEADER: "a-long-secret-not"}
+            assert s.get("@@notify-expired-users", headers=wrong).status_code == 401
+            # With the token, it can come from anywhere.
+            right = {TOKEN_HEADER: "a-long-secret", "X-Forwarded-For": "203.0.113.9"}
+            assert s.get("@@notify-expired-users", headers=right).status_code == 200
+        # A Manager doesn't need it.
+        assert boss.get("@@notify-expired-users").status_code == 200
+
+
+class TestTheLink:
+    """The link to the Users control panel in the emails to the admins."""
+
+    def volto(self, value):
+        from plone.registry import field
+        from plone.registry import Record
+
+        registry = api.portal.get_tool("portal_registry")
+        registry.records["volto.frontend_domain"] = Record(
+            field.TextLine(title="Frontend domain"), value
+        )
+
+    def test_is_local_url(self):
+        from collective.accountexpiry.notify import is_local_url
+
+        for url in (
+            "http://localhost:8080/Plone",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+            "http://site.localhost:3000",
+            "localhost:3000",
+            "",
+        ):
+            assert is_local_url(url), url
+        for url in (
+            "https://example.org",
+            "https://localhost.example.org",
+            "https://notlocalhost.org/localhost",
+            "www.example.org",
+        ):
+            assert not is_local_url(url), url
+
+    def test_none_when_the_address_isnt_known(self, portal):
+        from collective.accountexpiry.notify import users_url
+
+        assert users_url() == ""
+        self.volto("http://localhost:3000")
+        assert users_url() == ""
+
+    def test_classic(self, portal):
+        from collective.accountexpiry.notify import users_url
+
+        portal.REQUEST.setServerURL("https", "intranet.example.org", "8443")
+        assert users_url() == (
+            f"https://intranet.example.org:8443/{portal.getId()}/@@usergroup-userprefs"
+        )
+
+    def test_volto(self, portal):
+        from collective.accountexpiry.notify import message_for
+        from collective.accountexpiry.notify import users_url
+
+        self.volto("https://www.example.org/")
+        assert users_url() == "https://www.example.org/controlpanel/users"
+        _, body = message_for(api.user.get(userid="eliza"), days(-1))
+        assert body.endswith(
+            "in the Users control panel:\nhttps://www.example.org/controlpanel/users\n"
+        )
+
+    def test_volto_on_the_backends_address(self, portal):
+        from collective.accountexpiry.notify import users_url
+
+        self.volto("http://localhost:3000")
+        portal.REQUEST.setServerURL("https", "www.example.org", "8443")
+        assert users_url() == (
+            f"https://www.example.org:8443/{portal.getId()}/controlpanel/users"
+        )
 
 
 def subject_of(message):
@@ -337,7 +521,8 @@ class TestWarnings:
         )
         body = to_admin.get_payload(decode=True).decode()
         assert "They are being emailed about it too." in body
-        assert "/controlpanel/users" in body
+        assert "in 14 days." in body
+        assert "in the Users control panel." in body
         # Not again the next day.
         assert self.run(portal) == ([], [])
 
@@ -384,6 +569,37 @@ class TestWarnings:
         assert self.to(messages) == ["boss@example.org", "siteadmin@example.org"]
         body = messages[0].get_payload(decode=True).decode()
         assert "They have no email address" in body
+        assert "no email address)" in body
+        # Their own warning stays due, and goes once they have an address.
+        assert self.run(portal) == ([], [])
+        api.user.get(userid="eliza").setMemberProperties({"email": "eliza@example.org"})
+        transaction.commit()
+        sent, messages = self.run(portal)
+        assert sent == [("eliza", "user-first")]
+        assert self.to(messages) == ["eliza@example.org"]
+        assert self.run(portal) == ([], [])
+
+    def test_admins_are_worked_out_once(self, portal, boss, monkeypatch):
+        from collective.accountexpiry import notify
+
+        calls = []
+        real = notify.admin_addresses
+
+        def counted():
+            calls.append(1)
+            return real()
+
+        monkeypatch.setattr(notify, "admin_addresses", counted)
+        for user_id in ("eliza", "editor", "siteadmin"):
+            set_expiry(boss, user_id, days(14))
+        sent, messages = self.run(portal)
+        assert len(sent) == 6
+        assert len(calls) == 1
+        # An admin isn't told about themselves.
+        about_siteadmin = [
+            m for m in messages if subject_of(m).startswith("Site Admin's account")
+        ]
+        assert self.to(about_siteadmin) == ["boss@example.org"]
 
     def test_admin_gets_the_user_warning(self, portal, boss):
         set_expiry(boss, "siteadmin", days(14))
@@ -406,11 +622,130 @@ class TestWarnings:
         assert "Sent 2 warning(s)" in response.text
 
     def test_plugin_from_before_warnings(self, portal, boss, plugin):
+        from collective.accountexpiry.upgrades import add_warned_storage
+
         del plugin._warned
+        add_warned_storage()
+        transaction.commit()
         set_expiry(boss, "eliza", days(14))
         sent, _ = self.run(portal)
         assert len(sent) == 2
         assert self.run(portal) == ([], [])
+
+
+class TestLanguage:
+    def test_catalog_language(self, portal):
+        from collective.accountexpiry.notify import catalog_language
+
+        assert catalog_language("no.such.domain", "de") == "en"
+        assert catalog_language("collective.accountexpiry", "") == "en"
+        assert catalog_language("collective.accountexpiry", "xx") == "en"
+
+    def test_dates(self, portal):
+        from collective.accountexpiry.notify import long_date
+        from collective.accountexpiry.notify import short_date
+        from datetime import date
+
+        day = date(2027, 3, 1)
+        assert short_date(day) == "1 March 2027"
+        assert long_date(day) == "Monday 1 March 2027"
+        assert long_date(day, "xx") == "Monday 1 March 2027"
+
+    def test_the_users_own_language(self, portal):
+        from collective.accountexpiry.notify import language_of
+
+        eliza = api.user.get(userid="eliza")
+        assert language_of(eliza) == "en"
+        eliza.setMemberProperties({"language": "de"})
+        assert language_of(api.user.get(userid="eliza")) == "de"
+
+    def test_every_message_is_in_every_catalog(self):
+        """With the same ${placeholders} as the English."""
+        from pathlib import Path
+
+        import collective.accountexpiry
+        import re
+
+        package = Path(collective.accountexpiry.__file__).parent
+        source = (package / "notify.py").read_text(encoding="utf-8")
+        used = set(re.findall(r'_\(\s*"(mail_[a-z_]+)"', source))
+        assert len(used) > 10
+        entry = re.compile(
+            r'#\. Default: "(?P<default>.*)"\n(?:#.*\n)*'
+            r'msgid "(?P<msgid>.*)"\nmsgstr "(?P<msgstr>.*)"'
+        )
+        catalogs = sorted((package / "locales").glob("*/LC_MESSAGES/*.po"))
+        assert len(catalogs) >= 5
+        for catalog in catalogs:
+            found = {
+                m["msgid"]: (m["default"], m["msgstr"])
+                for m in entry.finditer(catalog.read_text(encoding="utf-8"))
+            }
+            assert used <= set(found), catalog
+            if catalog.parent.parent.name == "en":
+                continue
+            for msgid in used:
+                default, msgstr = found[msgid]
+                assert msgstr, (catalog, msgid)
+                placeholders = re.compile(r"\$\{[a-z]+\}")
+                assert sorted(placeholders.findall(msgstr)) == sorted(
+                    placeholders.findall(default)
+                ), (catalog, msgid)
+
+
+class TestClassicForms:
+    """Classic UI: only people who can manage users get the field."""
+
+    def page(self, portal, user_id, path):
+        with session(portal, user_id) as s:
+            response = s.get(path, headers={"Accept": "text/html"})
+        assert response.status_code == 200, response.text[:500]
+        return response.text
+
+    def test_not_on_your_own_form(self, portal):
+        page = self.page(portal, "eliza", "@@personal-information")
+        assert "form.widgets.fullname" in page
+        assert f"form.widgets.{FIELD}" not in page
+
+    def test_form_opens_for_a_user_with_a_date(self, portal, boss):
+        """The date is kept as text, which the date widget can't take."""
+        set_expiry(boss, "eliza", days(30))
+        for user_id in ("boss", "siteadmin"):
+            page = self.page(portal, user_id, "@@user-information?userid=eliza")
+            assert f'name="form.widgets.{FIELD}"' in page
+            assert f'value="{days(30)}"' in page
+        # Their own form still opens too, without it.
+        page = self.page(portal, "eliza", "@@personal-information")
+        assert f"form.widgets.{FIELD}" not in page
+
+    def test_admin_saves_a_date_on_the_form(self, portal, plugin):
+        import re
+
+        with session(portal, "siteadmin") as s:
+            s.headers["Accept"] = "text/html"
+            page = s.get("@@user-information?userid=eliza").text
+            token = re.search(r'name="_authenticator" value="([^"]+)"', page)
+            response = s.post(
+                "@@user-information?userid=eliza",
+                data={
+                    "form.widgets.fullname": "Eliza Member",
+                    "form.widgets.email": "eliza@example.org",
+                    f"form.widgets.{FIELD}": days(20),
+                    "form.buttons.save": "Save",
+                    "_authenticator": token.group(1),
+                },
+            )
+        assert response.status_code == 200, response.text[:500]
+        transaction.begin()
+        assert plugin.get_expiry("eliza") == days(20)
+        # And it's the user in the form whose date changed, not the admin's.
+        assert plugin.get_expiry("siteadmin") == ""
+
+    def test_on_the_form_for_admins(self, portal):
+        for user_id in ("boss", "siteadmin"):
+            page = self.page(portal, user_id, "@@user-information?userid=eliza")
+            assert "form.widgets.fullname" in page
+            assert f"form.widgets.{FIELD}" in page
 
 
 class TestClassicSessionCookie:
